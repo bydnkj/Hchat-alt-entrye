@@ -47,6 +47,11 @@ internal data class LiquidGlassCardStyle(
     val uniformWhiteBorder: Boolean = true
 )
 
+internal data class LiquidGlassOverlayBadge(
+    val targetViewRef: WeakReference<View>,
+    val style: LiquidGlassCardStyle
+)
+
 /**
  * High-performance Liquid Glass rounded capsule Drawable matched 1:1 to
  * [FloatingChatFooterGlassContent] / [ChatLiquidGlassSurface]:
@@ -68,11 +73,15 @@ internal class LiquidGlassCardDrawable(
 
     private var backdropSourceRef: WeakReference<View>? = initialBackdropSourceRef
     private var lastStyle: LiquidGlassCardStyle = initialStyle
+    private var overlayBadges: List<LiquidGlassOverlayBadge> = emptyList()
 
     private val cardRect = RectF()
     private val tempRect = RectF()
+    private val badgeRect = RectF()
+    private val badgeTempRect = RectF()
     private val hostLoc = IntArray(2)
     private val sourceLoc = IntArray(2)
+    private val badgeLoc = IntArray(2)
     private val checkHostLoc = IntArray(2)
     private val checkSourceLoc = IntArray(2)
     private val visibleRect = Rect()
@@ -89,6 +98,12 @@ internal class LiquidGlassCardDrawable(
             lastStyle = style
             invalidateSelf()
         }
+    }
+
+    internal fun setOverlayBadges(badges: List<LiquidGlassOverlayBadge>) {
+        if (badges.isEmpty() && overlayBadges.isEmpty()) return
+        overlayBadges = badges
+        invalidateSelf()
     }
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
@@ -115,6 +130,12 @@ internal class LiquidGlassCardDrawable(
     }
     private var cachedShadowBlurPx = Float.NaN
     private var cachedShadowDark: Boolean? = null
+
+    private val badgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val badgeRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val badgeShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private var cachedBadgeShadowBlurPx = Float.NaN
+    private var cachedBadgeShadowDark: Boolean? = null
 
     private var cachedLeft = Float.NaN
     private var cachedTop = Float.NaN
@@ -213,6 +234,109 @@ internal class LiquidGlassCardDrawable(
             )
             val bloomRadius = (radius - halfBloom).coerceAtLeast(0f)
             canvas.drawRoundRect(tempRect, bloomRadius, bloomRadius, bloomStrokePaint)
+        }
+
+        if (overlayBadges.isNotEmpty()) {
+            drawOverlayBadges(canvas)
+        }
+    }
+
+    private fun drawOverlayBadges(canvas: Canvas) {
+        val hostView = hostViewRef.get() ?: return
+        if (!hostView.isAttachedToWindow) return
+        hostView.getLocationInWindow(hostLoc)
+        val hostLeft = hostLoc[0]
+        val hostTop = hostLoc[1]
+
+        for (badge in overlayBadges) {
+            val target = badge.targetViewRef.get() ?: continue
+            if (!target.isAttachedToWindow || !target.isShown || target.width <= 0 || target.height <= 0) {
+                continue
+            }
+            target.getLocationInWindow(badgeLoc)
+            val relL = (badgeLoc[0] - hostLeft).toFloat()
+            val relT = (badgeLoc[1] - hostTop).toFloat()
+            val relR = relL + target.width
+            val relB = relT + target.height
+            val st = badge.style
+            val inL = st.insetLeftDp * density
+            val inT = st.insetTopDp * density
+            val inR = st.insetRightDp * density
+            val inB = st.insetBottomDp * density
+            val l = relL + inL
+            val t = relT + inT
+            val r = relR - inR
+            val b = relB - inB
+            if (r <= l + 2f || b <= t + 2f) continue
+
+            badgeRect.set(l, t, r, b)
+            val maxR = min(badgeRect.width(), badgeRect.height()) * 0.5f
+            val rad = (st.cornerRadiusDp * density).coerceIn(0f, maxR)
+
+            if (st.shadowEnabled) {
+                val blurPx = (6.0f * density).coerceAtLeast(1.5f * density)
+                if (cachedBadgeShadowBlurPx != blurPx || cachedBadgeShadowDark != st.isDark) {
+                    cachedBadgeShadowBlurPx = blurPx
+                    cachedBadgeShadowDark = st.isDark
+                    badgeShadowPaint.color = AndroidColor.argb(
+                        if (st.isDark) (0.28f * 255f).roundToInt() else (0.09f * 255f).roundToInt(),
+                        0,
+                        0,
+                        0
+                    )
+                    badgeShadowPaint.maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.OUTER)
+                }
+                canvas.drawRoundRect(badgeRect, rad, rad, badgeShadowPaint)
+            }
+
+            if (st.glassEnabled) {
+                drawBackdropWithOptionalLens(canvas, st, badgeRect, rad, l, t)
+            }
+
+            val tintAlpha = (st.bgAlpha / 100f).coerceIn(0f, 1f)
+            val topAlpha = if (st.isDark) {
+                (tintAlpha * 0.92f).coerceIn(0.08f, 0.90f)
+            } else {
+                (tintAlpha * 0.92f).coerceIn(0.12f, 0.92f)
+            }
+            val bottomAlpha = if (st.isDark) {
+                (tintAlpha * 0.64f).coerceIn(0.06f, 0.86f)
+            } else {
+                (tintAlpha * 0.62f).coerceIn(0.08f, 0.86f)
+            }
+            val topColor = if (st.isDark) {
+                AndroidColor.argb((topAlpha * 255).roundToInt(), 52, 52, 56)
+            } else {
+                AndroidColor.argb((topAlpha * 255).roundToInt(), 255, 255, 255)
+            }
+            val bottomColor = if (st.isDark) {
+                AndroidColor.argb((bottomAlpha * 255).roundToInt(), 32, 32, 36)
+            } else {
+                AndroidColor.argb((bottomAlpha * 255).roundToInt(), 245, 247, 252)
+            }
+            badgeFillPaint.shader = LinearGradient(
+                0f, t, 0f, b,
+                topColor, bottomColor,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(badgeRect, rad, rad, badgeFillPaint)
+
+            badgeRimPaint.strokeWidth = (0.85f * density).coerceAtLeast(1.1f)
+            badgeRimPaint.shader = null
+            badgeRimPaint.color = if (st.isDark) {
+                AndroidColor.argb(104, 255, 255, 255)
+            } else {
+                AndroidColor.argb(245, 255, 255, 255)
+            }
+            val halfRim = badgeRimPaint.strokeWidth * 0.5f
+            badgeTempRect.set(
+                badgeRect.left + halfRim,
+                badgeRect.top + halfRim,
+                badgeRect.right - halfRim,
+                badgeRect.bottom - halfRim
+            )
+            val rimRad = (rad - halfRim).coerceAtLeast(0f)
+            canvas.drawRoundRect(badgeTempRect, rimRad, rimRad, badgeRimPaint)
         }
     }
 

@@ -68,6 +68,7 @@ import h.Hchat.ui.miuix.liquid.ChatFooterChromeCoordinator
 import h.Hchat.ui.miuix.liquid.ChatLiquidGlassParams
 import h.Hchat.ui.miuix.liquid.LiquidGlassCardDrawable
 import h.Hchat.ui.miuix.liquid.LiquidGlassCardStyle
+import h.Hchat.ui.miuix.liquid.LiquidGlassOverlayBadge
 import h.Hchat.ui.miuix.liquid.chatLiquidGlassBackground
 import h.Hchat.ui.miuix.liquid.chatLiquidGlassDropShadow
 import h.Hchat.ui.miuix.liquid.rememberChatFallbackSurfaceBrush
@@ -2220,6 +2221,12 @@ internal class FloatingChatFooterController(
         }
     }
 
+    private fun isSafePlainContainerForGlass(v: View): Boolean {
+        if (v !is ViewGroup || v is ImageView) return false
+        val cls = v.javaClass.name
+        return cls.startsWith("android.widget.") || cls.startsWith("androidx.")
+    }
+
     private fun cleanSmileyTabBarDescendants(
         tabBar: ViewGroup,
         backdropSource: ViewGroup?,
@@ -2231,18 +2238,19 @@ internal class FloatingChatFooterController(
         val maxDividerPx = (4f * density).roundToInt().coerceAtLeast(3)
         val itemMinPx = (24f * density).roundToInt()
         val itemMaxPx = (66f * density).roundToInt()
+        val tabOverlayBadges = ArrayList<LiquidGlassOverlayBadge>(2)
         val tabSelectedStyle = LiquidGlassCardStyle(
             glassEnabled = config.appPanelLiquidGlass,
             cornerRadiusDp = (config.appPanelCornerRadius * 0.48f).roundToInt().coerceIn(10, 14),
             blurRadiusDp = config.appPanelBlurRadius,
-            bgAlpha = config.appPanelBgAlpha.coerceAtLeast(if (isDark) 40 else 62),
+            bgAlpha = config.appPanelBgAlpha.coerceAtLeast(if (isDark) 36 else 52),
             refractionDp = 0,
             dispersion = false,
             isDark = isDark,
-            insetLeftDp = 2,
-            insetTopDp = 2,
-            insetRightDp = 2,
-            insetBottomDp = 2,
+            insetLeftDp = 3,
+            insetTopDp = 3,
+            insetRightDp = 3,
+            insetBottomDp = 3,
             shadowEnabled = true,
             uniformWhiteBorder = true
         )
@@ -2286,7 +2294,11 @@ internal class FloatingChatFooterController(
 
         fun hasStyledLiquidBg(node: View, depth: Int): Boolean {
             if (depth > 4 || node.visibility != View.VISIBLE) return false
-            if (node.background is LiquidGlassCardDrawable) return true
+            if (node.background is LiquidGlassCardDrawable ||
+                node.getTag(APP_PANEL_TILE_BG_TAG_ID) == true
+            ) {
+                return true
+            }
             if (node is ViewGroup) {
                 for (i in 0 until node.childCount) {
                     if (hasStyledLiquidBg(node.getChildAt(i), depth + 1)) return true
@@ -2320,6 +2332,8 @@ internal class FloatingChatFooterController(
                 val pb = node.paddingBottom
                 node.background = null
                 node.setPadding(pl, pt, pr, pb)
+            }
+            if (node.getTag(APP_PANEL_TILE_BG_TAG_ID) != null) {
                 node.setTag(APP_PANEL_TILE_BG_TAG_ID, null)
             }
             clearAppPanelViewBgAndFg(node)
@@ -2331,22 +2345,20 @@ internal class FloatingChatFooterController(
             }
         }
 
-        fun findBestSelectedTileView(item: View): View {
+        fun findBestSelectedPlainGroup(item: View): ViewGroup? {
             val tightMin = (30f * density).roundToInt()
-            val tightMax = (56f * density).roundToInt()
-            var candidate: View? = null
+            val tightMax = (62f * density).roundToInt()
+            var candidate: ViewGroup? = null
             fun scan(node: View, depth: Int) {
                 if (depth > 4 || node.visibility != View.VISIBLE) return
-                val squareish = node.width in tightMin..tightMax &&
+                if (isSafePlainContainerForGlass(node) &&
+                    node.width in tightMin..tightMax &&
                     node.height in tightMin..tightMax &&
-                    kotlin.math.abs(node.width - node.height) <= (14f * density).roundToInt()
-                if (squareish) {
-                    val hasLiveBg = node.background != null &&
-                        node.background !is ColorDrawable &&
-                        !isTransparentDrawable(node.background)
-                    val isIconHolder = node is ViewGroup || (node is ImageView && node.drawable != null)
-                    if (isIconHolder && (hasLiveBg || candidate == null)) {
-                        candidate = node
+                    kotlin.math.abs(node.width - node.height) <= (16f * density).roundToInt()
+                ) {
+                    val cur = candidate
+                    if (cur == null || node.width * node.height < cur.width * cur.height) {
+                        candidate = node as ViewGroup
                     }
                 }
                 if (node is ViewGroup) {
@@ -2356,48 +2368,49 @@ internal class FloatingChatFooterController(
                 }
             }
             scan(item, 0)
-            val chosen = candidate ?: item
-            // If chosen is a tiny icon ImageView (< 36dp) inside a nicer square parent, wrap the parent instead.
-            if (chosen is ImageView && (chosen.width < (36f * density).roundToInt() ||
-                    chosen.height < (36f * density).roundToInt())
-            ) {
-                val p = chosen.parent as? ViewGroup
-                if (p != null && p !== tabBar &&
-                    p.width in tightMin..itemMaxPx && p.height in tightMin..itemMaxPx &&
-                    kotlin.math.abs(p.width - p.height) <= (16f * density).roundToInt()
-                ) {
-                    return p
-                }
-            }
-            return chosen
+            return candidate
         }
 
         fun styleSelectedTabItem(item: View) {
-            val target = findBestSelectedTileView(item)
-            fun clearExceptTarget(node: View, depth: Int) {
-                if (depth > 6 || node.visibility != View.VISIBLE) return
-                if (node !== target) {
-                    if (node.background is LiquidGlassCardDrawable) {
-                        val pl = node.paddingLeft
-                        val pt = node.paddingTop
-                        val pr = node.paddingRight
-                        val pb = node.paddingBottom
-                        node.background = null
-                        node.setPadding(pl, pt, pr, pb)
-                        node.setTag(APP_PANEL_TILE_BG_TAG_ID, null)
+            // Never attach LiquidGlassCardDrawable directly onto WeChat's WeImageView because
+            // WeImageView applies a black SRC_IN iconColor filter to its entire draw (including
+            // background), turning white Liquid Glass into a dark black/grey box.
+            val plainGroup = findBestSelectedPlainGroup(item)
+            if (plainGroup != null) {
+                fun clearExceptTarget(node: View, depth: Int) {
+                    if (depth > 6 || node.visibility != View.VISIBLE) return
+                    if (node !== plainGroup) {
+                        if (node.background is LiquidGlassCardDrawable) {
+                            val pl = node.paddingLeft
+                            val pt = node.paddingTop
+                            val pr = node.paddingRight
+                            val pb = node.paddingBottom
+                            node.background = null
+                            node.setPadding(pl, pt, pr, pb)
+                        }
+                        if (node.getTag(APP_PANEL_TILE_BG_TAG_ID) != null) {
+                            node.setTag(APP_PANEL_TILE_BG_TAG_ID, null)
+                        }
+                        clearAppPanelViewBgAndFg(node)
                     }
-                    clearAppPanelViewBgAndFg(node)
-                }
-                if (node is ViewGroup) {
-                    setClipDisabled(node)
-                    for (i in 0 until node.childCount) {
-                        clearExceptTarget(node.getChildAt(i), depth + 1)
+                    if (node is ViewGroup) {
+                        setClipDisabled(node)
+                        for (i in 0 until node.childCount) {
+                            clearExceptTarget(node.getChildAt(i), depth + 1)
+                        }
                     }
                 }
+                clearExceptTarget(item, 0)
+                applySmileyCardBackground(plainGroup, backdropSource, tabSelectedStyle, density)
+                plainGroup.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
+            } else {
+                // Fallback when the tab item itself is a WeImageView / custom View:
+                // keep the view's own background transparent and render the bright white
+                // Liquid Glass tile directly on tabBar's LiquidGlassCardDrawable beneath the icon.
+                clearTabItemTree(item, 0)
+                item.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
+                tabOverlayBadges.add(LiquidGlassOverlayBadge(WeakReference(item), tabSelectedStyle))
             }
-            clearExceptTarget(item, 0)
-            applySmileyCardBackground(target, backdropSource, tabSelectedStyle, density)
-            target.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
         }
 
         fun processTabStripChildren(strip: ViewGroup) {
@@ -2499,11 +2512,10 @@ internal class FloatingChatFooterController(
                     }
                     return
                 }
+                clearTabItemTree(v, 0)
                 if (v.isSelected || v.isActivated) {
-                    applySmileyCardBackground(v, backdropSource, tabSelectedStyle, density)
                     v.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
-                } else {
-                    clearTabItemTree(v, 0)
+                    tabOverlayBadges.add(LiquidGlassOverlayBadge(WeakReference(v), tabSelectedStyle))
                 }
                 return
             }
@@ -2549,6 +2561,7 @@ internal class FloatingChatFooterController(
         for (i in 0 until tabBar.childCount) {
             walk(tabBar.getChildAt(i), 1)
         }
+        (tabBar.background as? LiquidGlassCardDrawable)?.setOverlayBadges(tabOverlayBadges)
     }
 
     private fun cleanSmileyContentAndDeleteButton(
@@ -2578,18 +2591,19 @@ internal class FloatingChatFooterController(
         val minEdgeGapPx = (10f * density).roundToInt()
         val loc = IntArray(2)
 
+        val contentOverlayBadges = ArrayList<LiquidGlassOverlayBadge>(1)
         val deleteBtnStyle = LiquidGlassCardStyle(
             glassEnabled = config.appPanelLiquidGlass,
             cornerRadiusDp = (config.appPanelCornerRadius * 0.48f).roundToInt().coerceIn(10, 14),
             blurRadiusDp = config.appPanelBlurRadius,
-            bgAlpha = config.appPanelBgAlpha.coerceAtLeast(if (isDark) 40 else 62),
+            bgAlpha = config.appPanelBgAlpha.coerceAtLeast(if (isDark) 36 else 52),
             refractionDp = 0,
             dispersion = false,
             isDark = isDark,
-            insetLeftDp = 2,
-            insetTopDp = 2,
-            insetRightDp = 2,
-            insetBottomDp = 2,
+            insetLeftDp = 3,
+            insetTopDp = 3,
+            insetRightDp = 3,
+            insetBottomDp = 3,
             shadowEnabled = true,
             uniformWhiteBorder = true
         )
@@ -2740,17 +2754,16 @@ internal class FloatingChatFooterController(
         }
 
         fun promoteToTightButtonWrapperIfNeeded(rawBtn: View): View {
-            // If we matched an inner compact ImageView icon (< 38dp) inside a clean square/rect
-            // button wrapper (40..76dp x 32..60dp), style the wrapper so the Liquid Glass tile
-            // frames the backspace icon cleanly instead of hugging the icon tightly.
-            if (rawBtn is ImageView &&
-                (rawBtn.width < (38f * density).roundToInt() || rawBtn.height < (32f * density).roundToInt())
-            ) {
+            // Whenever rawBtn is an ImageView (especially WeChat's WeImageView which applies a
+            // black SRC_IN filter to its background), promote to its tight standard ViewGroup
+            // parent if present so LiquidGlassCardDrawable draws cleanly in pure white.
+            if (rawBtn is ImageView) {
                 val p = rawBtn.parent as? ViewGroup
                 if (p != null && p !== contentRoot && p !== bottomPanel &&
+                    isSafePlainContainerForGlass(p) &&
                     !isScrollingContainer(p) &&
-                    p.width in (40f * density).roundToInt()..(76f * density).roundToInt() &&
-                    p.height in (32f * density).roundToInt()..(60f * density).roundToInt() &&
+                    p.width in (36f * density).roundToInt()..(96f * density).roundToInt() &&
+                    p.height in (30f * density).roundToInt()..(76f * density).roundToInt() &&
                     hasSingleIconChild(p)
                 ) {
                     return p
@@ -2802,55 +2815,63 @@ internal class FloatingChatFooterController(
                 ancHops++
             }
 
-            // Clear foreground/backgroundTint and apply clean rounded Liquid Glass button card.
-            val curBg = btn.background
-            if (btn !is ImageView && btn !is ViewGroup && curBg != null &&
-                curBg !is LiquidGlassCardDrawable && curBg !is ColorDrawable &&
-                curBg !is LayerDrawable
-            ) {
-                clearAppPanelBgTint(btn)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && btn.foreground != null) {
-                    if (!savedAppPanelInnerFgs.containsKey(btn)) savedAppPanelInnerFgs[btn] = btn.foreground
-                    btn.foreground = null
-                }
-                saveAppPanelInnerBgIfNeeded(btn)
-                saveAppPanelElevationIfNeeded(btn)
-                if (btn.elevation != 0f) btn.elevation = 0f
-                val cardDrawable = LiquidGlassCardDrawable(
-                    hostViewRef = WeakReference(btn),
-                    initialBackdropSourceRef = backdropSource?.let(::WeakReference),
-                    initialStyle = deleteBtnStyle,
-                    density = density
-                )
-                btn.background = LayerDrawable(arrayOf(cardDrawable, curBg))
-            } else {
+            // First keep button anchored inside the card, then render its pure white Liquid Glass
+            // tile either on a plain standard ViewGroup host OR via contentRoot's overlay badge
+            // (never on WeImageView.background, which gets tinted solid black by WeImageView).
+            keepDeleteBtnInsideCard(btn)
+
+            if (isSafePlainContainerForGlass(btn)) {
                 applySmileyCardBackground(btn, backdropSource, deleteBtnStyle, density)
-            }
-            btn.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
-            if (btn is ViewGroup) {
+                btn.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
+                val btnGroup = btn as ViewGroup
                 fun clearInnerChildBackgrounds(group: ViewGroup, depth: Int) {
                     if (depth > 4) return
                     for (i in 0 until group.childCount) {
                         val child = group.getChildAt(i)
-                        // Strip any residual native border/pill backgrounds on inner children
-                        // including ImageView (its backspace icon lives in ImageView.drawable).
-                        if (child is ImageView && child.drawable != null) {
-                            clearAppPanelViewBgAndFg(child)
-                        } else {
-                            val cbg = child.background
-                            if (cbg != null && cbg !is LiquidGlassCardDrawable && !isTransparentDrawable(cbg)) {
-                                clearAppPanelViewBgAndFg(child)
-                            }
-                            clearAppPanelBgTint(child)
+                        if (child.background is LiquidGlassCardDrawable) {
+                            val pl = child.paddingLeft
+                            val pt = child.paddingTop
+                            val pr = child.paddingRight
+                            val pb = child.paddingBottom
+                            child.background = null
+                            child.setPadding(pl, pt, pr, pb)
                         }
+                        clearAppPanelViewBgAndFg(child)
                         if (child is ViewGroup) {
                             clearInnerChildBackgrounds(child, depth + 1)
                         }
                     }
                 }
-                clearInnerChildBackgrounds(btn, 0)
+                clearInnerChildBackgrounds(btnGroup, 0)
+            } else {
+                // btn is WeImageView / custom View: strip its own background (preserving ImageView
+                // drawable icon) and paint the matching bright white Liquid Glass card onto
+                // contentRoot's LiquidGlassCardDrawable directly beneath the icon.
+                if (btn.background is LiquidGlassCardDrawable) {
+                    val pl = btn.paddingLeft
+                    val pt = btn.paddingTop
+                    val pr = btn.paddingRight
+                    val pb = btn.paddingBottom
+                    btn.background = null
+                    btn.setPadding(pl, pt, pr, pb)
+                }
+                if (btn is ImageView || btn is ViewGroup) {
+                    clearAppPanelViewBgAndFg(btn)
+                } else {
+                    clearAppPanelBgTint(btn)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && btn.foreground != null) {
+                        if (!savedAppPanelInnerFgs.containsKey(btn)) savedAppPanelInnerFgs[btn] = btn.foreground
+                        btn.foreground = null
+                    }
+                }
+                if (btn is ViewGroup) {
+                    for (i in 0 until btn.childCount) {
+                        clearAppPanelViewBgAndFg(btn.getChildAt(i))
+                    }
+                }
+                btn.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
+                contentOverlayBadges.add(LiquidGlassOverlayBadge(WeakReference(btn), deleteBtnStyle))
             }
-            keepDeleteBtnInsideCard(btn)
         }
 
         // Phase 1: Search the ENTIRE bottomPanel (excluding tabBar) up to depth 16 to reliably find
@@ -2939,6 +2960,7 @@ internal class FloatingChatFooterController(
         if (resolvedDeleteBtn != null) {
             styleDeleteButton(resolvedDeleteBtn)
         }
+        (contentRoot.background as? LiquidGlassCardDrawable)?.setOverlayBadges(contentOverlayBadges)
     }
 
     private fun saveAppPanelElevationIfNeeded(view: View) {
@@ -2977,6 +2999,7 @@ internal class FloatingChatFooterController(
         savedAppPanelHostPadding = null
 
         savedAppPanelInnerBgs.forEach { (view, saved) ->
+            (view.background as? LiquidGlassCardDrawable)?.setOverlayBadges(emptyList())
             view.setTag(APP_PANEL_TILE_BG_TAG_ID, null)
             view.background = saved.drawable
             view.setPadding(saved.left, saved.top, saved.right, saved.bottom)
