@@ -192,6 +192,7 @@ internal class FloatingChatFooterController(
     private var savedAppPanelHostBg: SavedBackground? = null
     private var savedAppPanelHostPadding: SavedPadding? = null
     private val savedAppPanelInnerBgs = WeakHashMap<View, SavedBackground>()
+    private val savedAppPanelInnerFgs = WeakHashMap<View, Drawable?>()
     private val savedAppPanelElevations = WeakHashMap<View, Float>()
     private val savedAppPanelDividers = WeakHashMap<View, Int>()
     private val savedAppPanelDotTranslations = WeakHashMap<View, Float>()
@@ -836,7 +837,7 @@ internal class FloatingChatFooterController(
         val bottomPanel = refs.chatFooterBottom
         val panelGlassMode = resolveBottomPanelGlassMode(bottomPanel, config)
         val panelGlassActive = panelGlassMode != BottomPanelGlassMode.NONE && bottomPanel != null
-        if (panelGlassActive && bottomPanel != null) {
+        if (bottomPanel != null && panelGlassMode != BottomPanelGlassMode.NONE) {
             val panel = bottomPanel
             if (appliedPanelFallbackBg[panel] == true) {
                 savedBackgrounds[panel]?.let { saved ->
@@ -1706,9 +1707,10 @@ internal class FloatingChatFooterController(
             ) {
                 bottomPanel.setPadding(savedHostPad.left, savedHostPad.top, savedHostPad.right, savedHostPad.bottom)
             }
-            // Clear opaque native backgrounds on intermediate wrappers between bottomPanel and the two cards.
-            clearSmileyAncestors(tabBar, bottomPanel)
-            clearSmileyAncestors(contentArea, bottomPanel)
+            // Clear opaque native backgrounds & hairline dividers on intermediate wrappers between
+            // bottomPanel and the two cards.
+            clearSmileyAncestors(tabBar, bottomPanel, panelW, density)
+            clearSmileyAncestors(contentArea, bottomPanel, panelW, density)
 
             // 1) Top emoji category tab bar -> rounded Liquid Glass capsule strip.
             val tabCornerDp = config.appPanelCornerRadius.coerceIn(12, 22)
@@ -1730,6 +1732,7 @@ internal class FloatingChatFooterController(
                 uniformWhiteBorder = true
             )
             applySmileyCardBackground(tabBar, backdropSource, tabStyle, density)
+            setClipDisabled(tabBar)
             val savedTabPad = savedAppPanelInnerBgs[tabBar]
             val tabSidePx = ((hMarginDp + 4) * density).roundToInt()
             val tabDesiredL = (savedTabPad?.left ?: 0) + tabSidePx
@@ -1769,9 +1772,9 @@ internal class FloatingChatFooterController(
             val savedContentPad = savedAppPanelInnerBgs[contentArea]
             val contentHasFixedH = (contentArea.layoutParams?.height ?: 0) > 0 ||
                 (bottomPanel.layoutParams?.height ?: 0) > 0
-            val contentSidePx = ((hMarginDp + 4) * density).roundToInt()
+            val contentSidePx = (hMarginDp * density).roundToInt()
             val contentTopPx = ((contentInsetTopDp + 2) * density).roundToInt()
-            val contentPadBottomDp = (if (contentHasFixedH) contentInsetBottomDp else actualTopGapDp) + 4
+            val contentPadBottomDp = (if (contentHasFixedH) contentInsetBottomDp else actualTopGapDp) + 2
             val contentBottomPx = (contentPadBottomDp * density).roundToInt()
             val contentDesiredL = (savedContentPad?.left ?: 0) + contentSidePx
             val contentDesiredR = (savedContentPad?.right ?: 0) + contentSidePx
@@ -1781,13 +1784,23 @@ internal class FloatingChatFooterController(
                 contentArea.paddingTop != contentDesiredT || contentArea.paddingBottom != contentDesiredB
             ) {
                 contentArea.setPadding(contentDesiredL, contentDesiredT, contentDesiredR, contentDesiredB)
+                contentArea.post {
+                    if (!destroyed && styledPanelMode == BottomPanelGlassMode.SMILEY &&
+                        contentArea.isAttachedToWindow && contentArea.isShown
+                    ) {
+                        fastPathValid = false
+                        scheduleLayoutSync()
+                    }
+                }
             }
 
             contentArea.getLocationInWindow(tmpLoc)
             val cardRightInWin = tmpLoc[0] + contentArea.width - (hMarginDp * density).roundToInt()
             val cardBottomInWin = tmpLoc[1] + contentArea.height - (contentInsetBottomDp * density).roundToInt()
             cleanSmileyContentAndDeleteButton(
+                bottomPanel = bottomPanel,
                 contentRoot = contentArea,
+                excludeSubtree = tabBar,
                 panelLeftInWin = panelLeftInWin,
                 panelTopInWin = panelTopInWin,
                 panelW = panelW,
@@ -1829,9 +1842,9 @@ internal class FloatingChatFooterController(
                 )
             }
             val savedPad = savedAppPanelHostPadding ?: SavedPadding(0, 0, 0, 0)
-            val sidePx = ((hMarginDp + 4) * density).roundToInt()
+            val sidePx = (hMarginDp * density).roundToInt()
             val topPx = (insetTopDp * density).roundToInt()
-            val bottomPx = ((totalBottomInsetDp + 4) * density).roundToInt()
+            val bottomPx = ((totalBottomInsetDp + 2) * density).roundToInt()
             if (bottomPanel.paddingLeft != savedPad.left + sidePx ||
                 bottomPanel.paddingTop != savedPad.top + topPx ||
                 bottomPanel.paddingRight != savedPad.right + sidePx ||
@@ -1847,7 +1860,9 @@ internal class FloatingChatFooterController(
             val cardRightInWin = panelLeftInWin + panelW - (hMarginDp * density).roundToInt()
             val cardBottomInWin = panelTopInWin + panelH - (totalBottomInsetDp * density).roundToInt()
             cleanSmileyContentAndDeleteButton(
+                bottomPanel = bottomPanel,
                 contentRoot = bottomPanel,
+                excludeSubtree = null,
                 panelLeftInWin = panelLeftInWin,
                 panelTopInWin = panelTopInWin,
                 panelW = panelW,
@@ -1988,23 +2003,54 @@ internal class FloatingChatFooterController(
         return SmileyPanelRegions(foundTab, foundContent)
     }
 
-    private fun clearSmileyAncestors(target: View, stopExclusive: ViewGroup) {
+    private fun clearSmileyAncestors(
+        target: View,
+        stopExclusive: ViewGroup,
+        panelW: Int,
+        density: Float
+    ) {
+        val maxDividerPx = (3f * density).roundToInt().coerceAtLeast(2)
         var cur = target.parent as? ViewGroup
         var hops = 0
         while (cur != null && cur !== stopExclusive && hops < 8) {
             setClipDisabled(cur)
-            val bg = cur.background
-            if (bg != null && bg !is LiquidGlassCardDrawable && !isTransparentDrawable(bg)) {
-                saveAppPanelInnerBgIfNeeded(cur)
-                val pl = cur.paddingLeft
-                val pt = cur.paddingTop
-                val pr = cur.paddingRight
-                val pb = cur.paddingBottom
-                cur.background = null
-                cur.setPadding(pl, pt, pr, pb)
+            clearAppPanelViewBgAndFg(cur)
+            // Hide 1~3dp horizontal divider lines sitting between the tab bar and emoji grid.
+            for (i in 0 until cur.childCount) {
+                val sib = cur.getChildAt(i)
+                if (sib === target || sib.visibility != View.VISIBLE) continue
+                if (sib !is ViewGroup && sib !is TextView && sib !is ImageView &&
+                    sib.height in 1..maxDividerPx &&
+                    (panelW <= 0 || sib.width >= panelW * 0.4f)
+                ) {
+                    if (!savedAppPanelDividers.containsKey(sib)) savedAppPanelDividers[sib] = sib.visibility
+                    sib.visibility = View.INVISIBLE
+                }
             }
             cur = cur.parent as? ViewGroup
             hops++
+        }
+    }
+
+    private fun clearAppPanelViewBgAndFg(v: View) {
+        val bg = v.background
+        if (bg != null && bg !is LiquidGlassCardDrawable && !isTransparentDrawable(bg)) {
+            saveAppPanelInnerBgIfNeeded(v)
+            val pl = v.paddingLeft
+            val pt = v.paddingTop
+            val pr = v.paddingRight
+            val pb = v.paddingBottom
+            v.background = null
+            v.setPadding(pl, pt, pr, pb)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val fg = v.foreground
+            if (fg != null && !isTransparentDrawable(fg)) {
+                if (!savedAppPanelInnerFgs.containsKey(v)) {
+                    savedAppPanelInnerFgs[v] = fg
+                }
+                v.foreground = null
+            }
         }
     }
 
@@ -2047,9 +2093,9 @@ internal class FloatingChatFooterController(
         isDark: Boolean
     ) {
         val barW = tabBar.width
-        val maxDividerPx = (2.5f * density).roundToInt().coerceAtLeast(2)
-        val itemMinPx = (26f * density).roundToInt()
-        val itemMaxPx = (56f * density).roundToInt()
+        val maxDividerPx = (3f * density).roundToInt().coerceAtLeast(2)
+        val itemMinPx = (24f * density).roundToInt()
+        val itemMaxPx = (54f * density).roundToInt()
         val tabItemStyle = LiquidGlassCardStyle(
             glassEnabled = config.appPanelLiquidGlass,
             cornerRadiusDp = (config.appPanelCornerRadius * 0.50f).roundToInt().coerceIn(8, 14),
@@ -2066,8 +2112,30 @@ internal class FloatingChatFooterController(
             uniformWhiteBorder = true
         )
 
+        fun isTabStripContainer(v: ViewGroup): Boolean {
+            val n = v.javaClass.name
+            if (n.contains("RecyclerView") || n.contains("HorizontalScrollView") ||
+                n.contains("ViewPager")
+            ) {
+                return true
+            }
+            if (barW > 0 && v.width >= barW * 0.35f) return true
+            if (v.childCount >= 3) return true
+            return false
+        }
+
+        fun hasInnerIconChild(group: ViewGroup): Boolean {
+            for (i in 0 until group.childCount) {
+                val c = group.getChildAt(i)
+                if (c.visibility != View.VISIBLE) continue
+                if (c is ImageView && c.drawable != null) return true
+                if (c is ViewGroup && hasInnerIconChild(c)) return true
+            }
+            return false
+        }
+
         fun walk(v: View, depth: Int) {
-            if (depth > 8 || v.visibility != View.VISIBLE) return
+            if (depth > 10 || v.visibility != View.VISIBLE) return
             if (v !is ViewGroup && v !is TextView && v !is ImageView) {
                 val isLine = v.height in 1..maxDividerPx && (barW <= 0 || v.width >= barW * 0.35f)
                 if (isLine) {
@@ -2075,29 +2143,74 @@ internal class FloatingChatFooterController(
                     v.visibility = View.INVISIBLE
                     return
                 }
-            }
-            val bg = v.background
-            val isSelectedTabSquare = v !is TextView &&
-                v.width in itemMinPx..itemMaxPx &&
-                v.height in itemMinPx..itemMaxPx &&
-                kotlin.math.abs(v.width - v.height) <= (14f * density).roundToInt()
-            if (isSelectedTabSquare && bg != null && !isTransparentDrawable(bg)) {
-                applySmileyCardBackground(v, backdropSource, tabItemStyle, density)
-                v.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
+                // Strip any plain white backdrop Views sitting inside the tab bar.
+                clearAppPanelViewBgAndFg(v)
                 return
             }
-            if (bg != null && bg !is LiquidGlassCardDrawable && !isTransparentDrawable(bg)) {
-                if (v is ViewGroup && (barW <= 0 || v.width == 0 || v.width >= barW * 0.45f)) {
-                    saveAppPanelInnerBgIfNeeded(v)
-                    val pl = v.paddingLeft
-                    val pt = v.paddingTop
-                    val pr = v.paddingRight
-                    val pb = v.paddingBottom
-                    v.background = null
-                    v.setPadding(pl, pt, pr, pb)
+
+            if (v is ImageView) {
+                if (barW > 0 && v.width >= barW * 0.35f) {
+                    clearAppPanelViewBgAndFg(v)
+                    if (v.drawable != null && v.height >= (20f * density).roundToInt()) {
+                        if (!savedAppPanelDividers.containsKey(v)) savedAppPanelDividers[v] = v.visibility
+                        v.visibility = View.INVISIBLE
+                    }
+                    return
                 }
+                val bg = v.background
+                val isIconSquare = v.width in itemMinPx..itemMaxPx &&
+                    v.height in itemMinPx..itemMaxPx &&
+                    kotlin.math.abs(v.width - v.height) <= (14f * density).roundToInt()
+                if (isIconSquare && bg != null && !isTransparentDrawable(bg)) {
+                    if (bg is ColorDrawable) {
+                        // Plain rectangular white ColorDrawable behind a tab icon -> strip it cleanly.
+                        clearAppPanelViewBgAndFg(v)
+                    } else {
+                        // Rounded tab icon tile / selected badge -> upgrade to Liquid Glass tile.
+                        applySmileyCardBackground(v, backdropSource, tabItemStyle, density)
+                        v.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
+                    }
+                } else {
+                    clearAppPanelViewBgAndFg(v)
+                }
+                return
             }
+
             if (v is ViewGroup) {
+                if (isTabStripContainer(v)) {
+                    // Always clear solid white backgrounds on RecyclerView / strip wrappers inside tabBar.
+                    clearAppPanelViewBgAndFg(v)
+                    setClipDisabled(v)
+                    for (i in 0 until v.childCount) {
+                        walk(v.getChildAt(i), depth + 1)
+                    }
+                    return
+                }
+
+                // Individual tab item container (narrower than strip):
+                // Strip plain rectangular white ColorDrawable shells so adjacent items never fuse
+                // into a white rectangle behind the liquid pill; only style true rounded icon tiles.
+                val bg = v.background
+                val isSquareItem = v.width in itemMinPx..itemMaxPx &&
+                    v.height in itemMinPx..itemMaxPx &&
+                    kotlin.math.abs(v.width - v.height) <= (14f * density).roundToInt()
+                if (isSquareItem && bg != null && !isTransparentDrawable(bg) &&
+                    bg !is ColorDrawable && hasInnerIconChild(v)
+                ) {
+                    applySmileyCardBackground(v, backdropSource, tabItemStyle, density)
+                    v.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
+                    // Still strip any inner white rectangular child backgrounds inside the tile.
+                    for (i in 0 until v.childCount) {
+                        val c = v.getChildAt(i)
+                        if (c !is ImageView || c.background is ColorDrawable) {
+                            clearAppPanelViewBgAndFg(c)
+                        }
+                    }
+                    return
+                }
+
+                clearAppPanelViewBgAndFg(v)
+                setClipDisabled(v)
                 for (i in 0 until v.childCount) {
                     walk(v.getChildAt(i), depth + 1)
                 }
@@ -2110,7 +2223,9 @@ internal class FloatingChatFooterController(
     }
 
     private fun cleanSmileyContentAndDeleteButton(
+        bottomPanel: ViewGroup,
         contentRoot: ViewGroup,
+        excludeSubtree: View?,
         panelLeftInWin: Int,
         panelTopInWin: Int,
         panelW: Int,
@@ -2123,12 +2238,12 @@ internal class FloatingChatFooterController(
         isDark: Boolean
     ) {
         val rootW = contentRoot.width.takeIf { it > 0 } ?: panelW
-        val maxDividerPx = (2.5f * density).roundToInt().coerceAtLeast(2)
-        val delMinW = (30f * density).roundToInt()
-        val delMaxW = (96f * density).roundToInt()
-        val delMinH = (26f * density).roundToInt()
-        val delMaxH = (76f * density).roundToInt()
-        val minEdgeGapPx = (8f * density).roundToInt()
+        val maxDividerPx = (3f * density).roundToInt().coerceAtLeast(2)
+        val delMinW = (26f * density).roundToInt()
+        val delMaxW = (112f * density).roundToInt()
+        val delMinH = (24f * density).roundToInt()
+        val delMaxH = (88f * density).roundToInt()
+        val minEdgeGapPx = (10f * density).roundToInt()
         val loc = IntArray(2)
 
         val deleteBtnStyle = LiquidGlassCardStyle(
@@ -2147,12 +2262,16 @@ internal class FloatingChatFooterController(
             uniformWhiteBorder = true
         )
 
+        fun isScrollingContainer(v: View): Boolean {
+            val n = v.javaClass.name
+            return n.contains("RecyclerView") || v is android.widget.AbsListView
+        }
+
         fun isInsideScrollingList(v: View): Boolean {
             var cur = v.parent as? View
             var hops = 0
-            while (cur != null && cur !== contentRoot && hops < 5) {
-                val n = cur.javaClass.name
-                if (n.contains("RecyclerView") || cur is android.widget.AbsListView) return true
+            while (cur != null && cur !== bottomPanel && hops < 5) {
+                if (isScrollingContainer(cur)) return true
                 cur = cur.parent as? View
                 hops++
             }
@@ -2172,7 +2291,9 @@ internal class FloatingChatFooterController(
             }
             if (v.id != View.NO_ID) {
                 val entry = runCatching { v.resources.getResourceEntryName(v.id).lowercase() }.getOrNull()
-                if (entry != null && (entry.contains("delete") || entry.contains("backspace"))) {
+                if (entry != null && (entry.contains("delete") || entry.contains("backspace") ||
+                        entry.endsWith("_del") || entry.contains("del_btn") || entry.contains("emoji_del"))
+                ) {
                     return true
                 }
             }
@@ -2182,7 +2303,7 @@ internal class FloatingChatFooterController(
         fun hasSingleIconChild(group: ViewGroup): Boolean {
             var iconCount = 0
             fun check(node: View, d: Int): Boolean {
-                if (d > 3 || node.visibility != View.VISIBLE) return true
+                if (d > 4 || node.visibility != View.VISIBLE) return true
                 if (node is TextView && !node.text.isNullOrBlank()) return false
                 if (node is ImageView && node.drawable != null) iconCount++
                 if (node is ViewGroup) {
@@ -2195,26 +2316,40 @@ internal class FloatingChatFooterController(
             return check(group, 0) && iconCount in 1..2
         }
 
-        fun isBottomRightDeleteButton(v: View): Boolean {
-            if (v.width !in delMinW..delMaxW || v.height !in delMinH..delMaxH) return false
+        fun isBottomRightDeleteCandidate(v: View): Int {
+            if (v.width !in delMinW..delMaxW || v.height !in delMinH..delMaxH) return 0
             v.getLocationInWindow(loc)
             val cx = loc[0] + v.width / 2
             val bottom = loc[1] + v.height
-            val inBottomRight = cx >= panelLeftInWin + (panelW * 0.64f).roundToInt() &&
-                bottom >= panelTopInWin + (panelH * 0.55f).roundToInt()
-            if (!inBottomRight) return false
-            if (matchesDeleteIdentity(v)) return true
+            val inBottomRight = cx >= panelLeftInWin + (panelW * 0.58f).roundToInt() &&
+                bottom >= panelTopInWin + (panelH * 0.45f).roundToInt()
+            if (!inBottomRight) return 0
+            if (matchesDeleteIdentity(v)) return 3
             if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
-                    if (matchesDeleteIdentity(v.getChildAt(i))) return true
+                    if (matchesDeleteIdentity(v.getChildAt(i))) return 3
                 }
             }
-            if (isInsideScrollingList(v)) return false
+            if (isInsideScrollingList(v)) return 0
             val bg = v.background
-            val hasOpaqueCardBg = bg != null && !isTransparentDrawable(bg)
-            if (!hasOpaqueCardBg) return false
-            if (v is ImageView && v.drawable != null) return true
-            if (v is ViewGroup && hasSingleIconChild(v)) return true
+            val hasVisibleBg = bg != null && !isTransparentDrawable(bg)
+            if (v is ImageView && v.drawable != null && (hasVisibleBg || v.isClickable || v.hasOnClickListeners())) {
+                return if (hasVisibleBg) 2 else 1
+            }
+            if (v is ViewGroup && hasSingleIconChild(v) && (hasVisibleBg || v.isClickable || v.hasOnClickListeners())) {
+                return if (hasVisibleBg) 2 else 1
+            }
+            return 0
+        }
+
+        fun isAncestorOf(ancestor: View, node: View): Boolean {
+            var cur: Any? = node
+            var hops = 0
+            while (cur is View && hops < 16) {
+                if (cur === ancestor) return true
+                cur = cur.parent
+                hops++
+            }
             return false
         }
 
@@ -2240,56 +2375,118 @@ internal class FloatingChatFooterController(
         }
 
         fun styleDeleteButton(btn: View) {
-            // Strip any local white gradient fade wrapper sitting right behind the floating delete button.
-            var parentWrap = btn.parent as? ViewGroup
-            var hops = 0
-            while (parentWrap != null && parentWrap !== contentRoot && hops < 2) {
-                val pw = parentWrap.width
-                val ph = parentWrap.height
-                if (pw in delMinW..(150f * density).roundToInt() &&
-                    ph in delMinH..(120f * density).roundToInt() &&
-                    !parentWrap.javaClass.name.contains("RecyclerView")
-                ) {
-                    val pbg = parentWrap.background
-                    if (pbg != null && pbg !is LiquidGlassCardDrawable && !isTransparentDrawable(pbg)) {
-                        saveAppPanelInnerBgIfNeeded(parentWrap)
-                        val pl = parentWrap.paddingLeft
-                        val pt = parentWrap.paddingTop
-                        val pr = parentWrap.paddingRight
-                        val pb = parentWrap.paddingBottom
-                        parentWrap.background = null
-                        parentWrap.setPadding(pl, pt, pr, pb)
-                    }
-                    setClipDisabled(parentWrap)
+            // Release clipping on all non-scrolling ancestors up to bottomPanel so the floating
+            // delete button and its outer shadow are never sliced off by paddingBottom.
+            var anc = btn.parent as? ViewGroup
+            var ancHops = 0
+            while (anc != null && ancHops < 10) {
+                if (!isScrollingContainer(anc)) {
+                    setClipDisabled(anc)
                 }
-                parentWrap = parentWrap.parent as? ViewGroup
-                hops++
+                if (anc !== contentRoot && anc !== bottomPanel && ancHops < 3) {
+                    val pw = anc.width
+                    val ph = anc.height
+                    // Strip local opaque white/grey gradient fade overlay wrapping the delete button
+                    // (e.g. WeChat's 2x2 bottom-right fade mask covering emojis behind the delete key).
+                    if (pw in delMinW..(200f * density).roundToInt() &&
+                        ph in delMinH..(160f * density).roundToInt() &&
+                        !isScrollingContainer(anc)
+                    ) {
+                        clearAppPanelViewBgAndFg(anc)
+                        for (i in 0 until anc.childCount) {
+                            val sib = anc.getChildAt(i)
+                            if (sib === btn || isAncestorOf(sib, btn) || sib.visibility != View.VISIBLE) continue
+                            if (!sib.isClickable && !sib.hasOnClickListeners() && sib !is TextView) {
+                                clearAppPanelViewBgAndFg(sib)
+                                if (sib is ImageView && sib.width >= (40f * density).roundToInt() &&
+                                    sib.height >= (40f * density).roundToInt()
+                                ) {
+                                    if (!savedAppPanelDividers.containsKey(sib)) {
+                                        savedAppPanelDividers[sib] = sib.visibility
+                                    }
+                                    sib.visibility = View.INVISIBLE
+                                }
+                            }
+                        }
+                    }
+                }
+                if (anc === bottomPanel) break
+                anc = anc.parent as? ViewGroup
+                ancHops++
             }
 
-            applySmileyCardBackground(btn, backdropSource, deleteBtnStyle, density)
+            // Preserve the backspace icon even if a WeChat build draws it on a plain View's background.
+            val curBg = btn.background
+            if (btn !is ImageView && btn !is ViewGroup && curBg != null &&
+                curBg !is LiquidGlassCardDrawable && curBg !is ColorDrawable &&
+                curBg !is android.graphics.drawable.LayerDrawable
+            ) {
+                saveAppPanelInnerBgIfNeeded(btn)
+                saveAppPanelElevationIfNeeded(btn)
+                if (btn.elevation != 0f) btn.elevation = 0f
+                val cardDrawable = LiquidGlassCardDrawable(
+                    hostViewRef = WeakReference(btn),
+                    initialBackdropSourceRef = backdropSource?.let(::WeakReference),
+                    initialStyle = deleteBtnStyle,
+                    density = density
+                )
+                btn.background = android.graphics.drawable.LayerDrawable(arrayOf(cardDrawable, curBg))
+            } else {
+                applySmileyCardBackground(btn, backdropSource, deleteBtnStyle, density)
+            }
             btn.setTag(APP_PANEL_TILE_BG_TAG_ID, true)
             if (btn is ViewGroup) {
                 for (i in 0 until btn.childCount) {
                     val child = btn.getChildAt(i)
                     val cbg = child.background
-                    if (cbg != null && cbg !is LiquidGlassCardDrawable && !isTransparentDrawable(cbg) &&
+                    if (child !is ImageView && cbg != null && cbg !is LiquidGlassCardDrawable &&
+                        !isTransparentDrawable(cbg) &&
                         child.width >= btn.width * 0.7f && child.height >= btn.height * 0.7f
                     ) {
-                        saveAppPanelInnerBgIfNeeded(child)
-                        val cpl = child.paddingLeft
-                        val cpt = child.paddingTop
-                        val cpr = child.paddingRight
-                        val cpb = child.paddingBottom
-                        child.background = null
-                        child.setPadding(cpl, cpt, cpr, cpb)
+                        clearAppPanelViewBgAndFg(child)
+                    } else if (child is ImageView && cbg is ColorDrawable) {
+                        clearAppPanelViewBgAndFg(child)
                     }
                 }
             }
             keepDeleteBtnInsideCard(btn)
         }
 
-        fun walk(v: View, depth: Int) {
-            if (depth > 11 || v.visibility != View.VISIBLE) return
+        // Phase 1: Search the ENTIRE bottomPanel (excluding tabBar) up to depth 16 to reliably find
+        // the bottom-right delete button, even when WeChat hosts it as a sibling overlay outside
+        // contentRoot or deeply nested inside ViewPager2.
+        var bestDeleteBtn: View? = null
+        var bestDeleteScore = 0
+        fun findDeleteButton(v: View, depth: Int) {
+            if (depth > 16 || v === excludeSubtree || v.visibility != View.VISIBLE) return
+            val score = isBottomRightDeleteCandidate(v)
+            if (score > 0) {
+                // Prefer highest score; on ties prefer the tighter inner button view over a loose wrapper.
+                val curBest = bestDeleteBtn
+                val better = score > bestDeleteScore ||
+                    (score == bestDeleteScore && curBest != null &&
+                        v.width * v.height < curBest.width * curBest.height)
+                if (better) {
+                    bestDeleteScore = score
+                    bestDeleteBtn = v
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    findDeleteButton(v.getChildAt(i), depth + 1)
+                }
+            }
+        }
+        for (i in 0 until bottomPanel.childCount) {
+            findDeleteButton(bottomPanel.getChildAt(i), 1)
+        }
+
+        // Phase 2: Clean wide container backgrounds & hairline dividers inside contentRoot while
+        // never stripping the delete button or its icon.
+        val resolvedDeleteBtn = bestDeleteBtn
+        fun walkClean(v: View, depth: Int) {
+            if (depth > 13 || v === excludeSubtree || v.visibility != View.VISIBLE) return
+            if (resolvedDeleteBtn != null && v === resolvedDeleteBtn) return
             if (v !is ViewGroup && v !is TextView && v !is ImageView) {
                 val isLine = v.height in 1..maxDividerPx && (rootW <= 0 || v.width >= rootW * 0.35f)
                 if (isLine) {
@@ -2297,48 +2494,41 @@ internal class FloatingChatFooterController(
                     v.visibility = View.INVISIBLE
                     return
                 }
-                // Strip bottom-right gradient fade mask behind the delete button if it's a plain View.
-                if (v.background != null && !isTransparentDrawable(v.background) &&
-                    v.width in delMinW..(150f * density).roundToInt() &&
-                    v.height in delMinH..(120f * density).roundToInt()
+                // Only clear non-clickable plain gradient mask views (never clickable buttons).
+                if (!v.isClickable && !v.hasOnClickListeners() && v.background != null &&
+                    !isTransparentDrawable(v.background) &&
+                    v.width >= (40f * density).roundToInt() && v.height >= (30f * density).roundToInt()
                 ) {
                     v.getLocationInWindow(loc)
-                    if (loc[0] + v.width / 2 >= panelLeftInWin + (panelW * 0.62f).roundToInt() &&
-                        loc[1] + v.height >= panelTopInWin + (panelH * 0.55f).roundToInt()
+                    if (loc[0] + v.width / 2 >= panelLeftInWin + (panelW * 0.60f).roundToInt() &&
+                        loc[1] + v.height >= panelTopInWin + (panelH * 0.45f).roundToInt()
                     ) {
-                        saveAppPanelInnerBgIfNeeded(v)
-                        v.background = null
-                        return
+                        clearAppPanelViewBgAndFg(v)
                     }
                 }
-            }
-
-            if (isBottomRightDeleteButton(v)) {
-                styleDeleteButton(v)
                 return
             }
 
             val bg = v.background
             if (bg != null && bg !is LiquidGlassCardDrawable && !isTransparentDrawable(bg)) {
                 if (v is ViewGroup && (rootW <= 0 || v.width == 0 || v.width >= rootW * 0.45f)) {
-                    saveAppPanelInnerBgIfNeeded(v)
-                    val pl = v.paddingLeft
-                    val pt = v.paddingTop
-                    val pr = v.paddingRight
-                    val pb = v.paddingBottom
-                    v.background = null
-                    v.setPadding(pl, pt, pr, pb)
+                    clearAppPanelViewBgAndFg(v)
                 }
             }
             if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
-                    walk(v.getChildAt(i), depth + 1)
+                    walkClean(v.getChildAt(i), depth + 1)
                 }
             }
         }
 
         for (i in 0 until contentRoot.childCount) {
-            walk(contentRoot.getChildAt(i), 1)
+            walkClean(contentRoot.getChildAt(i), 1)
+        }
+
+        // Phase 3: Style and anchor the delete button on top.
+        if (resolvedDeleteBtn != null) {
+            styleDeleteButton(resolvedDeleteBtn)
         }
     }
 
@@ -2383,6 +2573,13 @@ internal class FloatingChatFooterController(
             view.setPadding(saved.left, saved.top, saved.right, saved.bottom)
         }
         savedAppPanelInnerBgs.clear()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            savedAppPanelInnerFgs.forEach { (view, origFg) ->
+                view.foreground = origFg
+            }
+        }
+        savedAppPanelInnerFgs.clear()
 
         savedAppPanelElevations.forEach { (view, origElev) ->
             view.elevation = origElev
