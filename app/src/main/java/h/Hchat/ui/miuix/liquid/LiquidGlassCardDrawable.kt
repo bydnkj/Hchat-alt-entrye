@@ -44,7 +44,10 @@ internal data class LiquidGlassCardStyle(
     val insetRightDp: Int = 0,
     val insetBottomDp: Int = 0,
     val shadowEnabled: Boolean = true,
-    val uniformWhiteBorder: Boolean = true
+    val uniformWhiteBorder: Boolean = true,
+    val forceSquare: Boolean = false,
+    val maxSquareSideDp: Int = 0,
+    val brightTileTone: Boolean = false
 )
 
 internal data class LiquidGlassOverlayBadge(
@@ -157,11 +160,27 @@ internal class LiquidGlassCardDrawable(
         val inR = style.insetRightDp * density
         val inB = style.insetBottomDp * density
 
-        val left = b.left + inL
-        val top = b.top + inT
-        val right = b.right - inR
-        val bottom = b.bottom - inB
+        var left = b.left + inL
+        var top = b.top + inT
+        var right = b.right - inR
+        var bottom = b.bottom - inB
         if (right <= left + 2f || bottom <= top + 2f) return
+
+        if (style.forceSquare) {
+            val availW = right - left
+            val availH = bottom - top
+            var side = min(availW, availH)
+            if (style.maxSquareSideDp > 0) {
+                side = min(side, style.maxSquareSideDp * density)
+            }
+            val cx = (left + right) * 0.5f
+            val cy = (top + bottom) * 0.5f
+            val half = side * 0.5f
+            left = cx - half
+            top = cy - half
+            right = cx + half
+            bottom = cy + half
+        }
 
         cardRect.set(left, top, right, bottom)
         val maxRadius = min(cardRect.width(), cardRect.height()) * 0.5f
@@ -172,7 +191,10 @@ internal class LiquidGlassCardDrawable(
         // 1. Omnidirectional (360°) Gaussian soft outer drop shadow matching FloatingChatFooter's
         // Compose dropShadow(radius = 8.dp, alpha = 0.09f light / 0.30f dark).
         if (style.shadowEnabled) {
-            val availSpread = min(min(inL, inR), min(inT, inB))
+            val availSpread = min(
+                min(left - b.left, b.right - right),
+                min(top - b.top, b.bottom - bottom)
+            )
             if (availSpread >= 1.5f * density) {
                 drawOmnidirectionalOuterShadow(canvas, style, cardRect, radius, availSpread)
             }
@@ -180,7 +202,7 @@ internal class LiquidGlassCardDrawable(
 
         // 2. Rounded glass interior (all passes draw natively as round-rects; no expensive clipPath).
         if (style.glassEnabled) {
-            drawBackdropWithOptionalLens(canvas, style, cardRect, radius, inL, inT)
+            drawBackdropWithOptionalLens(canvas, style, cardRect, radius, left - b.left, top - b.top)
         } else {
             hasVisualBackdrop = false
         }
@@ -263,10 +285,24 @@ internal class LiquidGlassCardDrawable(
             val inT = st.insetTopDp * density
             val inR = st.insetRightDp * density
             val inB = st.insetBottomDp * density
-            val l = relL + inL
-            val t = relT + inT
-            val r = relR - inR
-            val b = relB - inB
+            var l = relL + inL
+            var t = relT + inT
+            var r = relR - inR
+            var b = relB - inB
+            if (st.forceSquare) {
+                val cx = (relL + relR) * 0.5f
+                val cy = (relT + relB) * 0.5f
+                val side = if (st.maxSquareSideDp > 0) {
+                    st.maxSquareSideDp * density
+                } else {
+                    min(max(r - l, 0f), max(b - t, 0f))
+                }
+                val half = side * 0.5f
+                l = cx - half
+                t = cy - half
+                r = cx + half
+                b = cy + half
+            }
             if (r <= l + 2f || b <= t + 2f) continue
 
             badgeRect.set(l, t, r, b)
@@ -274,17 +310,22 @@ internal class LiquidGlassCardDrawable(
             val rad = (st.cornerRadiusDp * density).coerceIn(0f, maxR)
 
             if (st.shadowEnabled) {
-                val blurPx = (6.0f * density).coerceAtLeast(1.5f * density)
+                val blurPx = (if (st.brightTileTone) 5.0f else 6.0f) * density
+                val shadowAlpha = when {
+                    st.isDark -> 0.26f
+                    st.brightTileTone -> 0.055f
+                    else -> 0.09f
+                }
                 if (cachedBadgeShadowBlurPx != blurPx || cachedBadgeShadowDark != st.isDark) {
                     cachedBadgeShadowBlurPx = blurPx
                     cachedBadgeShadowDark = st.isDark
                     badgeShadowPaint.color = AndroidColor.argb(
-                        if (st.isDark) (0.28f * 255f).roundToInt() else (0.09f * 255f).roundToInt(),
+                        (shadowAlpha * 255f).roundToInt(),
                         0,
                         0,
                         0
                     )
-                    badgeShadowPaint.maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.OUTER)
+                    badgeShadowPaint.maskFilter = BlurMaskFilter(blurPx.coerceAtLeast(1f), BlurMaskFilter.Blur.OUTER)
                 }
                 canvas.drawRoundRect(badgeRect, rad, rad, badgeShadowPaint)
             }
@@ -294,25 +335,25 @@ internal class LiquidGlassCardDrawable(
             }
 
             val tintAlpha = (st.bgAlpha / 100f).coerceIn(0f, 1f)
-            val topAlpha = if (st.isDark) {
-                (tintAlpha * 0.92f).coerceIn(0.08f, 0.90f)
-            } else {
-                (tintAlpha * 0.92f).coerceIn(0.12f, 0.92f)
+            val topAlpha = when {
+                st.isDark -> (tintAlpha * 0.92f).coerceIn(0.10f, 0.90f)
+                st.brightTileTone -> (tintAlpha * 0.94f).coerceIn(0.76f, 0.92f)
+                else -> (tintAlpha * 0.92f).coerceIn(0.12f, 0.92f)
             }
-            val bottomAlpha = if (st.isDark) {
-                (tintAlpha * 0.64f).coerceIn(0.06f, 0.86f)
-            } else {
-                (tintAlpha * 0.62f).coerceIn(0.08f, 0.86f)
+            val bottomAlpha = when {
+                st.isDark -> (tintAlpha * 0.68f).coerceIn(0.08f, 0.86f)
+                st.brightTileTone -> (tintAlpha * 0.82f).coerceIn(0.64f, 0.86f)
+                else -> (tintAlpha * 0.62f).coerceIn(0.08f, 0.86f)
             }
             val topColor = if (st.isDark) {
-                AndroidColor.argb((topAlpha * 255).roundToInt(), 52, 52, 56)
+                AndroidColor.argb((topAlpha * 255).roundToInt(), 58, 58, 62)
             } else {
                 AndroidColor.argb((topAlpha * 255).roundToInt(), 255, 255, 255)
             }
             val bottomColor = if (st.isDark) {
-                AndroidColor.argb((bottomAlpha * 255).roundToInt(), 32, 32, 36)
+                AndroidColor.argb((bottomAlpha * 255).roundToInt(), 36, 36, 40)
             } else {
-                AndroidColor.argb((bottomAlpha * 255).roundToInt(), 245, 247, 252)
+                AndroidColor.argb((bottomAlpha * 255).roundToInt(), 250, 251, 254)
             }
             badgeFillPaint.shader = LinearGradient(
                 0f, t, 0f, b,
@@ -324,9 +365,9 @@ internal class LiquidGlassCardDrawable(
             badgeRimPaint.strokeWidth = (0.85f * density).coerceAtLeast(1.1f)
             badgeRimPaint.shader = null
             badgeRimPaint.color = if (st.isDark) {
-                AndroidColor.argb(104, 255, 255, 255)
+                AndroidColor.argb(110, 255, 255, 255)
             } else {
-                AndroidColor.argb(245, 255, 255, 255)
+                AndroidColor.argb(250, 255, 255, 255)
             }
             val halfRim = badgeRimPaint.strokeWidth * 0.5f
             badgeTempRect.set(
@@ -498,12 +539,18 @@ internal class LiquidGlassCardDrawable(
     ) {
         // Match Compose chatLiquidGlassDropShadow(shadowRadius = 8.dp, alpha = 0.09f light / 0.30f dark)
         // using hardware-accelerated Skia BlurMaskFilter.Blur.OUTER (single GPU draw call, zero interior tint).
-        val targetBlurPx = (8.0f * density).coerceAtMost((availSpreadPx * 1.15f).coerceAtLeast(1.5f * density))
+        val targetBlurPx = ((if (style.brightTileTone) 5.0f else 8.0f) * density)
+            .coerceAtMost((availSpreadPx * 1.15f).coerceAtLeast(1.5f * density))
         if (cachedShadowBlurPx != targetBlurPx || cachedShadowDark != style.isDark) {
             cachedShadowBlurPx = targetBlurPx
             cachedShadowDark = style.isDark
+            val alphaF = when {
+                style.isDark -> if (style.brightTileTone) 0.26f else 0.30f
+                style.brightTileTone -> 0.055f
+                else -> 0.09f
+            }
             shadowPaint.color = AndroidColor.argb(
-                if (style.isDark) (0.30f * 255f).roundToInt() else (0.09f * 255f).roundToInt(),
+                (alphaF * 255f).roundToInt(),
                 0,
                 0,
                 0
@@ -533,28 +580,28 @@ internal class LiquidGlassCardDrawable(
         cachedStyleHash = styleHash
 
         val tintAlpha = (style.bgAlpha / 100f).coerceIn(0f, 1f)
-        val topAlpha = if (style.isDark) {
-            (tintAlpha * 0.92f).coerceIn(0.05f, 0.90f)
-        } else {
-            (tintAlpha * 0.88f).coerceIn(0.05f, 0.90f)
+        val topAlpha = when {
+            style.isDark -> (tintAlpha * 0.92f).coerceIn(0.05f, 0.90f)
+            style.brightTileTone -> (tintAlpha * 0.94f).coerceIn(0.76f, 0.92f)
+            else -> (tintAlpha * 0.88f).coerceIn(0.05f, 0.90f)
         }
-        val bottomAlpha = if (style.isDark) {
-            (tintAlpha * 0.62f).coerceIn(0.04f, 0.86f)
-        } else {
-            (tintAlpha * 0.50f).coerceIn(0.04f, 0.86f)
+        val bottomAlpha = when {
+            style.isDark -> (tintAlpha * 0.62f).coerceIn(0.04f, 0.86f)
+            style.brightTileTone -> (tintAlpha * 0.82f).coerceIn(0.64f, 0.86f)
+            else -> (tintAlpha * 0.50f).coerceIn(0.04f, 0.86f)
         }
         val effectiveTopAlpha = if (style.glassEnabled) topAlpha else topAlpha.coerceAtLeast(0.18f)
         val effectiveBottomAlpha = if (style.glassEnabled) bottomAlpha else bottomAlpha.coerceAtLeast(0.14f)
 
         val topColor = if (style.isDark) {
-            AndroidColor.argb((effectiveTopAlpha * 255).roundToInt(), 44, 44, 46)
+            AndroidColor.argb((effectiveTopAlpha * 255).roundToInt(), if (style.brightTileTone) 58 else 44, if (style.brightTileTone) 58 else 44, if (style.brightTileTone) 62 else 46)
         } else {
             AndroidColor.argb((effectiveTopAlpha * 255).roundToInt(), 255, 255, 255)
         }
         val bottomColor = if (style.isDark) {
-            AndroidColor.argb((effectiveBottomAlpha * 255).roundToInt(), 28, 28, 30)
+            AndroidColor.argb((effectiveBottomAlpha * 255).roundToInt(), if (style.brightTileTone) 36 else 28, if (style.brightTileTone) 36 else 28, if (style.brightTileTone) 40 else 30)
         } else {
-            AndroidColor.argb((effectiveBottomAlpha * 255).roundToInt(), 240, 242, 247)
+            AndroidColor.argb((effectiveBottomAlpha * 255).roundToInt(), if (style.brightTileTone) 250 else 240, if (style.brightTileTone) 251 else 242, if (style.brightTileTone) 254 else 247)
         }
         fillPaint.shader = LinearGradient(
             0f, top, 0f, bottom,

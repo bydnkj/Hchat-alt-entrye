@@ -1759,8 +1759,8 @@ internal class FloatingChatFooterController(
 
             // 1) Top emoji category tab bar -> rounded Liquid Glass capsule strip.
             val tabCornerDp = config.appPanelCornerRadius.coerceIn(12, 22)
-            val tabInsetTopDp = insetTopDp.coerceIn(2, 4)
-            val tabInsetBottomDp = 2
+            val tabInsetTopDp = 3
+            val tabInsetBottomDp = 3
             val tabStyle = LiquidGlassCardStyle(
                 glassEnabled = config.appPanelLiquidGlass,
                 cornerRadiusDp = tabCornerDp,
@@ -2222,7 +2222,7 @@ internal class FloatingChatFooterController(
     }
 
     private fun isSafePlainContainerForGlass(v: View): Boolean {
-        if (v !is ViewGroup || v is ImageView) return false
+        if (v !is ViewGroup) return false
         val cls = v.javaClass.name
         return cls.startsWith("android.widget.") || cls.startsWith("androidx.")
     }
@@ -2235,24 +2235,30 @@ internal class FloatingChatFooterController(
         isDark: Boolean
     ) {
         val barW = tabBar.width
+        val barHDp = if (tabBar.height > 0) tabBar.height / density else 52f
+        // Reserve ~6~7dp breathing room above and below the selected square tile inside the tab capsule.
+        val tabTileMaxSideDp = (barHDp - 18f).roundToInt().coerceIn(32, 38)
         val maxDividerPx = (4f * density).roundToInt().coerceAtLeast(3)
         val itemMinPx = (24f * density).roundToInt()
         val itemMaxPx = (66f * density).roundToInt()
         val tabOverlayBadges = ArrayList<LiquidGlassOverlayBadge>(2)
         val tabSelectedStyle = LiquidGlassCardStyle(
             glassEnabled = config.appPanelLiquidGlass,
-            cornerRadiusDp = (config.appPanelCornerRadius * 0.48f).roundToInt().coerceIn(10, 14),
+            cornerRadiusDp = (config.appPanelCornerRadius * 0.46f).roundToInt().coerceIn(10, 13),
             blurRadiusDp = config.appPanelBlurRadius,
-            bgAlpha = config.appPanelBgAlpha.coerceAtLeast(if (isDark) 36 else 52),
+            bgAlpha = config.appPanelBgAlpha.coerceAtLeast(if (isDark) 42 else 82),
             refractionDp = 0,
             dispersion = false,
             isDark = isDark,
-            insetLeftDp = 3,
-            insetTopDp = 3,
-            insetRightDp = 3,
-            insetBottomDp = 3,
+            insetLeftDp = 2,
+            insetTopDp = 2,
+            insetRightDp = 2,
+            insetBottomDp = 2,
             shadowEnabled = true,
-            uniformWhiteBorder = true
+            uniformWhiteBorder = true,
+            forceSquare = true,
+            maxSquareSideDp = tabTileMaxSideDp,
+            brightTileTone = true
         )
 
         fun isTabStripContainer(v: ViewGroup): Boolean {
@@ -2588,24 +2594,27 @@ internal class FloatingChatFooterController(
         val delMaxW = (112f * density).roundToInt()
         val delMinH = (22f * density).roundToInt()
         val delMaxH = (88f * density).roundToInt()
-        val minEdgeGapPx = (10f * density).roundToInt()
+        val minEdgeGapPx = (12f * density).roundToInt()
         val loc = IntArray(2)
 
         val contentOverlayBadges = ArrayList<LiquidGlassOverlayBadge>(1)
         val deleteBtnStyle = LiquidGlassCardStyle(
             glassEnabled = config.appPanelLiquidGlass,
-            cornerRadiusDp = (config.appPanelCornerRadius * 0.48f).roundToInt().coerceIn(10, 14),
+            cornerRadiusDp = (config.appPanelCornerRadius * 0.48f).roundToInt().coerceIn(11, 14),
             blurRadiusDp = config.appPanelBlurRadius,
-            bgAlpha = config.appPanelBgAlpha.coerceAtLeast(if (isDark) 36 else 52),
+            bgAlpha = config.appPanelBgAlpha.coerceAtLeast(if (isDark) 42 else 82),
             refractionDp = 0,
             dispersion = false,
             isDark = isDark,
-            insetLeftDp = 3,
-            insetTopDp = 3,
-            insetRightDp = 3,
-            insetBottomDp = 3,
+            insetLeftDp = 2,
+            insetTopDp = 2,
+            insetRightDp = 2,
+            insetBottomDp = 2,
             shadowEnabled = true,
-            uniformWhiteBorder = true
+            uniformWhiteBorder = true,
+            forceSquare = true,
+            maxSquareSideDp = 42,
+            brightTileTone = true
         )
 
         fun isScrollingContainer(v: View): Boolean {
