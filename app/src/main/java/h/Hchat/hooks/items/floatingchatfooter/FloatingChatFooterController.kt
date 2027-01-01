@@ -513,13 +513,11 @@ internal class FloatingChatFooterController(
             ) {
                 lastAppPanelInnerScanMs = now
                 val density = context.resources.displayMetrics.density
-                cleanAppPanelDescendants(
+                applyAppPanelGlass(
                     bottomPanel = bottomPanel,
-                    backdropSource = refs.chattingContent,
+                    refs = refs,
                     config = config,
-                    density = density,
-                    isDark = isDarkState,
-                    cardBottomLocalPx = -1
+                    density = density
                 )
             }
         }
@@ -1394,12 +1392,20 @@ internal class FloatingChatFooterController(
         (bottomPanel.parent as? ViewGroup)?.let(::setClipDisabled)
 
         // Compute exact top & bottom visual gap and compensate any bottom area obscured by
-        // system 3-button / gesture navigation bars so the bottom rounded corners are never clipped.
+        // system 3-button / gesture navigation bars OR ancestor clipping so the bottom rounded
+        // corners are never sliced off.
         bottomPanel.getLocationInWindow(tmpLoc)
         val panelTopInWin = tmpLoc[1]
         val panelBottomInWin = panelTopInWin + bottomPanel.height
-        val safeBottomInWin = resolveVisibleWindowBottomInWindow()
-        val clippedBottomPx = resolveClippedBottomPx(panelBottomInWin, safeBottomInWin, density)
+        var safeBottomInWin = resolveVisibleWindowBottomInWindow(bottomPanel)
+        if (bottomPanel.getGlobalVisibleRect(tmpVisibleFrame) &&
+            tmpVisibleFrame.bottom > panelTopInWin + (100f * density).roundToInt()
+        ) {
+            safeBottomInWin = minOf(safeBottomInWin, tmpVisibleFrame.bottom)
+        }
+        val rawClippedPx = (panelBottomInWin - safeBottomInWin).coerceAtLeast(0)
+        val maxSafeClipPx = (bottomPanel.height * 0.45f).roundToInt().coerceAtLeast(0)
+        val clippedBottomPx = rawClippedPx.coerceAtMost(maxSafeClipPx)
         val clippedBottomDp = kotlin.math.ceil(clippedBottomPx / density).toInt()
 
         var existingTopGapDp = 0
@@ -1459,6 +1465,14 @@ internal class FloatingChatFooterController(
             bottomPanel.paddingRight != desiredR || bottomPanel.paddingBottom != desiredB
         ) {
             bottomPanel.setPadding(desiredL, desiredT, desiredR, desiredB)
+            bottomPanel.post {
+                if (!destroyed && styledPanelMode == BottomPanelGlassMode.APP_PLUS &&
+                    bottomPanel.isAttachedToWindow && bottomPanel.isShown
+                ) {
+                    fastPathValid = false
+                    scheduleLayoutSync()
+                }
+            }
         }
 
         val cardBottomLocalPx = bottomPanel.height - (insetBottomDp * density).roundToInt()
@@ -1508,7 +1522,7 @@ internal class FloatingChatFooterController(
         return (viewBottomInWin - safeBottomInWin).coerceIn(0, maxAllowedClipPx)
     }
 
-    private fun resolveVisibleWindowBottomInWindow(): Int {
+    private fun resolveVisibleWindowBottomInWindow(anchorView: View? = null): Int {
         val decor = activity?.window?.decorView ?: return context.resources.displayMetrics.heightPixels
         val decorH = decor.height
         if (decorH <= 0) return context.resources.displayMetrics.heightPixels
@@ -1518,6 +1532,11 @@ internal class FloatingChatFooterController(
                 ?.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())?.bottom ?: 0
             if (navBottom in 1 until decorH / 2) {
                 safeBottom = minOf(safeBottom, decorH - navBottom)
+            }
+            val anchorNavBottom = anchorView?.rootWindowInsets
+                ?.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars())?.bottom ?: 0
+            if (anchorNavBottom in 1 until decorH / 2) {
+                safeBottom = minOf(safeBottom, decorH - anchorNavBottom)
             }
         }
         decor.getWindowVisibleDisplayFrame(tmpVisibleFrame)
@@ -1539,7 +1558,7 @@ internal class FloatingChatFooterController(
         val maxDividerPx = (2.5f * density).roundToInt().coerceAtLeast(2)
         val tileMinPx = (40f * density).roundToInt()
         val tileMaxPx = (82f * density).roundToInt()
-        val minDotBottomGapPx = (10f * density).roundToInt()
+        val minDotBottomGapPx = (12f * density).roundToInt()
         var panelTopInWin = 0
         if (cardBottomLocalPx > 0) {
             bottomPanel.getLocationInWindow(tmpLoc)
@@ -1606,12 +1625,35 @@ internal class FloatingChatFooterController(
             }
         }
 
-        fun walk(v: View, depth: Int) {
-            if (depth > 12 || v.visibility != View.VISIBLE) return
+        fun isLikelyDotIndicatorStrip(v: View): Boolean {
             val clsName = v.javaClass.name
             if (clsName.contains("DotView", ignoreCase = true) ||
                 clsName.contains("PageIndicator", ignoreCase = true)
             ) {
+                return true
+            }
+            if (v !is LinearLayout || v.childCount !in 2..6) return false
+            if (v.height !in (4f * density).roundToInt()..(26f * density).roundToInt()) return false
+            if (panelW > 0 && v.width > (110f * density).roundToInt()) return false
+            var allTinyDots = true
+            for (i in 0 until v.childCount) {
+                val c = v.getChildAt(i)
+                if (c !is ImageView || c.width > (18f * density).roundToInt() ||
+                    c.height > (18f * density).roundToInt()
+                ) {
+                    allTinyDots = false
+                    break
+                }
+            }
+            if (!allTinyDots) return false
+            v.getLocationInWindow(tmpLoc)
+            val relBottom = (tmpLoc[1] - panelTopInWin) + v.height
+            return bottomPanel.height > 0 && relBottom >= (bottomPanel.height * 0.65f).roundToInt()
+        }
+
+        fun walk(v: View, depth: Int) {
+            if (depth > 12 || v.visibility != View.VISIBLE) return
+            if (isLikelyDotIndicatorStrip(v)) {
                 keepDotInsideCard(v)
                 return
             }
