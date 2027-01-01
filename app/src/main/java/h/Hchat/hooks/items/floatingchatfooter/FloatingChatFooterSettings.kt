@@ -28,6 +28,8 @@ data class FloatingChatFooterConfig(
     val menuBgAlpha: Int,
     val menuTextColor: String,
     val appPanelGlassEnabled: Boolean,
+    val appPanelPlusEnabled: Boolean,
+    val appPanelEmojiEnabled: Boolean,
     val appPanelLiquidGlass: Boolean,
     val appPanelCornerRadius: Int,
     val appPanelBlurRadius: Int,
@@ -65,6 +67,8 @@ object FloatingChatFooterSettings {
     const val KEY_MENU_TEXT_COLOR = "menu_text_color"
 
     const val KEY_APP_PANEL_ENABLE = "app_panel_enable"
+    const val KEY_APP_PANEL_PLUS_ENABLE = "app_panel_plus_enable"
+    const val KEY_APP_PANEL_EMOJI_ENABLE = "app_panel_emoji_enable"
     const val KEY_APP_PANEL_LIQUID_GLASS = "app_panel_liquid_glass"
     const val KEY_APP_PANEL_CORNER_RADIUS = "app_panel_corner_radius"
     const val KEY_APP_PANEL_BLUR_RADIUS = "app_panel_blur_radius"
@@ -98,6 +102,8 @@ object FloatingChatFooterSettings {
     const val DEFAULT_MENU_TEXT_COLOR = ""
 
     const val DEFAULT_APP_PANEL_ENABLE = false
+    const val DEFAULT_APP_PANEL_PLUS_ENABLE = true
+    const val DEFAULT_APP_PANEL_EMOJI_ENABLE = true
     const val DEFAULT_APP_PANEL_LIQUID_GLASS = true
     const val DEFAULT_APP_PANEL_CORNER_RADIUS = 24
     const val DEFAULT_APP_PANEL_BLUR_RADIUS = 6
@@ -180,6 +186,8 @@ object FloatingChatFooterSettings {
                 prefs.getString(KEY_MENU_TEXT_COLOR, DEFAULT_MENU_TEXT_COLOR)
             ),
             appPanelGlassEnabled = prefs.getBoolean(KEY_APP_PANEL_ENABLE, DEFAULT_APP_PANEL_ENABLE),
+            appPanelPlusEnabled = prefs.getBoolean(KEY_APP_PANEL_PLUS_ENABLE, DEFAULT_APP_PANEL_PLUS_ENABLE),
+            appPanelEmojiEnabled = prefs.getBoolean(KEY_APP_PANEL_EMOJI_ENABLE, DEFAULT_APP_PANEL_EMOJI_ENABLE),
             appPanelLiquidGlass = prefs.getBoolean(KEY_APP_PANEL_LIQUID_GLASS, DEFAULT_APP_PANEL_LIQUID_GLASS),
             appPanelCornerRadius = normalizeAppPanelCornerRadius(
                 prefs.getInt(KEY_APP_PANEL_CORNER_RADIUS, DEFAULT_APP_PANEL_CORNER_RADIUS)
@@ -254,6 +262,8 @@ object FloatingChatFooterSettings {
             key == KEY_INPUT_PADDING_LEFT ||
             key == KEY_INPUT_PADDING_RIGHT ||
             key == KEY_APP_PANEL_ENABLE ||
+            key == KEY_APP_PANEL_PLUS_ENABLE ||
+            key == KEY_APP_PANEL_EMOJI_ENABLE ||
             key == KEY_APP_PANEL_LIQUID_GLASS ||
             key == KEY_APP_PANEL_CORNER_RADIUS ||
             key == KEY_APP_PANEL_BLUR_RADIUS ||

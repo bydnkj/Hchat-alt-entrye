@@ -59,6 +59,8 @@ internal fun FloatingChatFooterMiuixPage(
     var menuBgAlpha by remember { mutableIntStateOf(initial.menuBgAlpha) }
     var menuTextColor by remember { mutableStateOf(initial.menuTextColor) }
     var appPanelGlassEnabled by remember { mutableStateOf(initial.appPanelGlassEnabled) }
+    var appPanelPlusEnabled by remember { mutableStateOf(initial.appPanelPlusEnabled) }
+    var appPanelEmojiEnabled by remember { mutableStateOf(initial.appPanelEmojiEnabled) }
     var appPanelLiquidGlass by remember { mutableStateOf(initial.appPanelLiquidGlass) }
     var appPanelCornerRadius by remember { mutableIntStateOf(initial.appPanelCornerRadius) }
     var appPanelBlurRadius by remember { mutableIntStateOf(initial.appPanelBlurRadius) }
@@ -297,19 +299,39 @@ internal fun FloatingChatFooterMiuixPage(
                 }
             }
 
-            item { SmallTitle(text = "加号功能面板") }
+            item { SmallTitle(text = "功能面板（+号 / 表情）") }
             item {
                 SettingsCard {
                     SwitchRow(
                         checked = appPanelGlassEnabled,
-                        title = "加号面板液态框",
-                        summary = "为聊天 + 号功能页加上与底栏一致的圆角液态毛玻璃框",
+                        title = "功能面板液态框",
+                        summary = "为聊天 + 号功能页与表情功能页加上与输入框一致的圆角液态毛玻璃样式",
                         onCheckedChange = {
                             appPanelGlassEnabled = it
                             sp.edit().putBoolean(FloatingChatFooterSettings.KEY_APP_PANEL_ENABLE, it).apply()
                         }
                     )
                     if (appPanelGlassEnabled) {
+                        InsetDivider()
+                        SwitchRow(
+                            checked = appPanelPlusEnabled,
+                            title = "加号功能页",
+                            summary = "美化 + 号面板外框与内部功能图标为圆角液态风格",
+                            onCheckedChange = {
+                                appPanelPlusEnabled = it
+                                sp.edit().putBoolean(FloatingChatFooterSettings.KEY_APP_PANEL_PLUS_ENABLE, it).apply()
+                            }
+                        )
+                        InsetDivider()
+                        SwitchRow(
+                            checked = appPanelEmojiEnabled,
+                            title = "表情功能页",
+                            summary = "美化表情分类栏、表情主面板与右下角删除按钮为圆角液态风格",
+                            onCheckedChange = {
+                                appPanelEmojiEnabled = it
+                                sp.edit().putBoolean(FloatingChatFooterSettings.KEY_APP_PANEL_EMOJI_ENABLE, it).apply()
+                            }
+                        )
                         InsetDivider()
                         SwitchRow(
                             checked = appPanelLiquidGlass,
@@ -393,7 +415,7 @@ internal fun FloatingChatFooterMiuixPage(
                         )
                         InsetDivider()
                         ActionRow(
-                            title = "恢复加号面板默认样式",
+                            title = "恢复功能面板默认样式",
                             summary = "还原圆角、模糊、透明度与上下左右间距",
                             onClick = {
                                 FloatingChatFooterSettings.resetAppPanelStyle(sp)

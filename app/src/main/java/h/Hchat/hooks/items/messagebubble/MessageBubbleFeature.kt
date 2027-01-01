@@ -1002,6 +1002,9 @@ private class MessageBubbleRenderer(
                         state.clearedCardViewStates.size +
                         state.hiddenBgImages.size +
                         state.clearedCustomColorFields.size
+                    if (ensureCardBubbleClearsNicknameAndAvatar(root, view, state, density)) {
+                        changed = true
+                    }
                     if (changed || afterCount > beforeCount) {
                         view.invalidate()
                     }
@@ -1009,6 +1012,15 @@ private class MessageBubbleRenderer(
             }
             view.post(recheckPass)
             view.postDelayed(recheckPass, 120L)
+        } else if (view is ViewGroup) {
+            view.post {
+                if (view.isAttachedToWindow &&
+                    view.getTag(R.id.hchat_message_bubble_original) === state &&
+                    ensureCardBubbleClearsNicknameAndAvatar(root, view, state, density)
+                ) {
+                    view.invalidate()
+                }
+            }
         }
         targetTextColor?.let { color ->
             textColorStates.forEach { textState -> applyTextContrast(textState, color) }
@@ -1294,6 +1306,220 @@ private class MessageBubbleRenderer(
                 state.paddingBottom + shadowInsetPx
             )
         }
+    }
+
+    /**
+     * Prevents special card bubbles (e.g. WeChat gift lottery / red-packet / AppMsg cards whose
+     * native container carries a negative topMargin or transparent top nine-patch bleed) from
+     * overlapping the sender's group nickname above them or crowding the avatar on the side.
+     */
+    private fun ensureCardBubbleClearsNicknameAndAvatar(
+        root: View,
+        bubbleView: View,
+        state: OriginalState,
+        density: Float
+    ): Boolean {
+        if (root !is ViewGroup || root.width <= 0 || bubbleView.width <= 0 || bubbleView.height <= 0) {
+            return false
+        }
+        val rootLoc = IntArray(2)
+        val bubbleLoc = IntArray(2)
+        val childLoc = IntArray(2)
+        root.getLocationInWindow(rootLoc)
+        bubbleView.getLocationInWindow(bubbleLoc)
+
+        val rootLeft = rootLoc[0]
+        val rootWidth = root.width
+        val shadowInsetPx = (LIQUID_BUBBLE_SHADOW_INSET_DP * density).roundToInt()
+        val visualLeft = bubbleLoc[0] + shadowInsetPx
+        val visualTop = bubbleLoc[1] + shadowInsetPx
+        val visualRight = bubbleLoc[0] + bubbleView.width - shadowInsetPx
+        val visualCenterX = (visualLeft + visualRight) * 0.5f
+        val rootCenterX = rootLeft + rootWidth * 0.5f
+        // Skip centered system cards.
+        if (kotlin.math.abs(visualCenterX - rootCenterX) < rootWidth * 0.04f &&
+            bubbleView.width < rootWidth * 0.72f
+        ) {
+            return false
+        }
+
+        val avatarMinPx = (32f * density).roundToInt()
+        val avatarMaxPx = (60f * density).roundToInt()
+        val nickMinHPx = (10f * density).roundToInt()
+        val nickMaxHPx = (34f * density).roundToInt()
+        val maxSearchAbovePx = (48f * density).roundToInt()
+        val maxOverlapIntoCardPx = (36f * density).roundToInt()
+
+        var leftAvatarRight = Int.MIN_VALUE
+        var leftAvatarTop = Int.MAX_VALUE
+        var rightAvatarLeft = Int.MAX_VALUE
+        var rightAvatarTop = Int.MAX_VALUE
+
+        val nickCandidates = ArrayList<Pair<View, Rect>>(2)
+
+        fun isDescendantOfBubble(v: View): Boolean {
+            var cur: Any? = v
+            var hops = 0
+            while (cur is View && hops < 12) {
+                if (cur === bubbleView) return true
+                if (cur === root) return false
+                cur = cur.parent
+                hops++
+            }
+            return false
+        }
+
+        fun walk(v: View, depth: Int) {
+            if (depth > 8 || v === bubbleView || v.visibility != View.VISIBLE || v.width <= 0 || v.height <= 0) {
+                return
+            }
+            if (v is ImageView && v.width in avatarMinPx..avatarMaxPx && v.height in avatarMinPx..avatarMaxPx &&
+                kotlin.math.abs(v.width - v.height) <= (8f * density).roundToInt()
+            ) {
+                v.getLocationInWindow(childLoc)
+                val l = childLoc[0]
+                val r = l + v.width
+                if (l - rootLeft <= rootWidth * 0.16f) {
+                    if (r > leftAvatarRight) {
+                        leftAvatarRight = r
+                        leftAvatarTop = childLoc[1]
+                    }
+                } else if (rootLeft + rootWidth - r <= rootWidth * 0.16f) {
+                    if (l < rightAvatarLeft) {
+                        rightAvatarLeft = l
+                        rightAvatarTop = childLoc[1]
+                    }
+                }
+                return
+            }
+            if (v is TextView && v.height in nickMinHPx..nickMaxHPx && v.width < rootWidth * 0.68f) {
+                val text = v.text?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty() && !isDescendantOfBubble(v)) {
+                    v.getLocationInWindow(childLoc)
+                    val rect = Rect(childLoc[0], childLoc[1], childLoc[0] + v.width, childLoc[1] + v.height)
+                    // Exclude centered chat timestamp headers (e.g. "18:54", "昨天 10:00").
+                    val tvCenterX = (rect.left + rect.right) * 0.5f
+                    val isCentered = kotlin.math.abs(tvCenterX - rootCenterX) < rootWidth * 0.08f
+                    if (!isCentered &&
+                        rect.top >= visualTop - maxSearchAbovePx &&
+                        rect.top <= visualTop + maxOverlapIntoCardPx
+                    ) {
+                        nickCandidates += (v to rect)
+                    }
+                }
+                return
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    walk(v.getChildAt(i), depth + 1)
+                }
+            }
+        }
+        walk(root, 0)
+
+        val isIncoming = leftAvatarRight != Int.MIN_VALUE && rightAvatarLeft == Int.MAX_VALUE
+        val isOutgoing = rightAvatarLeft != Int.MAX_VALUE && leftAvatarRight == Int.MIN_VALUE
+
+        // Pick the group sender nickname sitting right next to the avatar and horizontally overlapping
+        // (or aligned with) the bubble card.
+        val nicknameEntry = nickCandidates.firstOrNull { (_, rect) ->
+            val horizOverlap = rect.right > visualLeft - (8f * density).roundToInt() &&
+                rect.left < visualRight + (8f * density).roundToInt()
+            val nearAvatarTop = when {
+                isIncoming -> kotlin.math.abs(rect.top - leftAvatarTop) <= (24f * density).roundToInt()
+                isOutgoing -> kotlin.math.abs(rect.top - rightAvatarTop) <= (24f * density).roundToInt()
+                else -> true
+            }
+            horizOverlap && nearAvatarTop
+        }
+
+        val minNickGapPx = (4f * density).roundToInt()
+        val pushDownPx = if (nicknameEntry != null) {
+            val nickBottom = nicknameEntry.second.bottom
+            val needed = (nickBottom + minNickGapPx) - visualTop
+            if (needed > 1) needed.coerceAtMost((44f * density).roundToInt()) else 0
+        } else {
+            0
+        }
+
+        val minAvatarGapPx = (5f * density).roundToInt()
+        val pushRightPx = if (isIncoming) {
+            val needed = (leftAvatarRight + minAvatarGapPx) - visualLeft
+            if (needed > 1) needed.coerceAtMost((20f * density).roundToInt()) else 0
+        } else {
+            0
+        }
+        val pushLeftPx = if (isOutgoing) {
+            val needed = visualRight - (rightAvatarLeft - minAvatarGapPx)
+            if (needed > 1) needed.coerceAtMost((20f * density).roundToInt()) else 0
+        } else {
+            0
+        }
+
+        if (pushDownPx <= 0 && pushRightPx <= 0 && pushLeftPx <= 0) {
+            return false
+        }
+
+        val nickView = nicknameEntry?.first
+        val marginTarget = findSafeCardMarginTarget(bubbleView, root, nickView) ?: return false
+        val lp = marginTarget.layoutParams as? ViewGroup.MarginLayoutParams ?: return false
+        if (state.adjustedMargins.none { it.view === marginTarget }) {
+            state.adjustedMargins += MarginState(
+                view = marginTarget,
+                left = lp.leftMargin,
+                top = lp.topMargin,
+                right = lp.rightMargin,
+                bottom = lp.bottomMargin
+            )
+        }
+        var mutated = false
+        if (pushDownPx > 0) {
+            lp.topMargin += pushDownPx
+            mutated = true
+        }
+        if (pushRightPx > 0) {
+            lp.leftMargin += pushRightPx
+            mutated = true
+        }
+        if (pushLeftPx > 0) {
+            lp.rightMargin += pushLeftPx
+            mutated = true
+        }
+        if (mutated) {
+            marginTarget.layoutParams = lp
+            marginTarget.requestLayout()
+        }
+        return mutated
+    }
+
+    private fun findSafeCardMarginTarget(
+        bubbleView: View,
+        root: View,
+        nicknameView: View?
+    ): View? {
+        fun isAncestorOfNick(candidate: View): Boolean {
+            if (nicknameView == null) return false
+            var cur: Any? = nicknameView
+            var hops = 0
+            while (cur is View && hops < 12) {
+                if (cur === candidate) return true
+                if (cur === root) return false
+                cur = cur.parent
+                hops++
+            }
+            return false
+        }
+
+        var cur: View? = bubbleView
+        var hops = 0
+        while (cur != null && cur !== root && hops < 4) {
+            if (!isAncestorOfNick(cur) && cur.layoutParams is ViewGroup.MarginLayoutParams) {
+                return cur
+            }
+            cur = cur.parent as? View
+            hops++
+        }
+        return null
     }
 
     private fun applyRowVerticalGap(root: View, verticalGapDp: Int, density: Float) {
@@ -1651,6 +1877,18 @@ private class MessageBubbleRenderer(
                 }
             }
         }
+        state.adjustedMargins.forEach { m ->
+            val lp = m.view.layoutParams as? ViewGroup.MarginLayoutParams ?: return@forEach
+            if (lp.leftMargin != m.left || lp.topMargin != m.top ||
+                lp.rightMargin != m.right || lp.bottomMargin != m.bottom
+            ) {
+                lp.leftMargin = m.left
+                lp.topMargin = m.top
+                lp.rightMargin = m.right
+                lp.bottomMargin = m.bottom
+                m.view.layoutParams = lp
+            }
+        }
         view.setTag(R.id.hchat_message_bubble_original, null)
         view.invalidate()
     }
@@ -1860,6 +2098,14 @@ private class MessageBubbleRenderer(
         val originalColor: Int
     )
 
+    private data class MarginState(
+        val view: View,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    )
+
     private data class OriginalState(
         val background: Drawable?,
         val paddingLeft: Int,
@@ -1875,7 +2121,8 @@ private class MessageBubbleRenderer(
         val clearedInnerForegrounds: MutableList<InnerFgState> = ArrayList(),
         val clearedCardViewStates: MutableList<CardViewBgState> = ArrayList(),
         val hiddenBgImages: MutableList<HiddenViewState> = ArrayList(),
-        val clearedCustomColorFields: MutableList<CustomColorFieldState> = ArrayList()
+        val clearedCustomColorFields: MutableList<CustomColorFieldState> = ArrayList(),
+        val adjustedMargins: MutableList<MarginState> = ArrayList()
     )
 
     private data class ImageColorFilterState(
